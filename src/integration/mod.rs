@@ -1,5 +1,6 @@
 mod actions;
 mod claude_settings;
+pub(crate) mod codebuddy;
 mod command;
 mod config_edit;
 mod config_file;
@@ -28,10 +29,8 @@ pub(crate) use types::{
     IntegrationStatusKind,
 };
 
-/// CLI labels for experimental integrations that are intentionally not part of
-/// the frozen client endpoint `IntegrationTarget` enum. Empty this list once the
-/// agent registry provides first-class target registration.
-pub(crate) const EXPERIMENTAL_INTEGRATION_TARGET_LABELS: &[&str] = &["letta"];
+/// CLI labels outside the frozen v1 `IntegrationTarget` enum.
+pub(crate) const EXPERIMENTAL_INTEGRATION_TARGET_LABELS: &[&str] = &["letta", "codebuddy"];
 
 const PI_EXTENSION_INSTALL_NAME: &str = "herdr-agent-state.ts";
 const PI_EXTENSION_ASSET: &str = include_str!("assets/pi/herdr-agent-state.ts");

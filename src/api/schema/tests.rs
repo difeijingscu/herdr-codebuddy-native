@@ -274,6 +274,23 @@ fn request_round_trips_for_agent_explain() {
 }
 
 #[test]
+fn integration_v2_keeps_unknown_targets_out_of_v1() {
+    let request = serde_json::json!({"id": "cb", "method": "integration.install_v2", "params": {"id": "codebuddy"}});
+    let parsed = serde_json::from_value::<Request>(request.clone()).unwrap();
+    assert_eq!(serde_json::to_value(parsed).unwrap(), request);
+    assert!(serde_json::from_value::<Request>(serde_json::json!({
+        "id":"cb", "method":"integration.install", "params":{"target":"codebuddy"}
+    }))
+    .is_err());
+    let item: IntegrationInfoV2 = serde_json::from_value(serde_json::json!({
+        "id":"future", "command":"future", "label":"future", "state":"future", "available":true
+    }))
+    .unwrap();
+    assert_eq!(item.state, IntegrationStateV2::Unknown);
+    assert!(!item.installable);
+}
+
+#[test]
 fn integration_list_request_and_response_round_trip() {
     let request = Request {
         id: "req_integrations".into(),

@@ -3,6 +3,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 const MAX_SESSION_ID_LEN: usize = 512;
+const MAX_CODEBUDDY_SESSION_ID_LEN: usize = 128;
 const MAX_SESSION_PATH_LEN: usize = 4096;
 const MAX_RESUME_ARGS: usize = 64;
 const MAX_RESUME_ARGV_BYTES: usize = 8192;
@@ -123,6 +124,14 @@ pub fn session_ref_from_report(
         return None;
     }
 
+    if agent == "codebuddy" {
+        let value = agent_session_id?;
+        return valid_codebuddy_session_id(&value).then_some(AgentSessionRef {
+            kind: AgentSessionRefKind::Id,
+            value,
+        });
+    }
+
     if agent == "pi" || agent == "omp" {
         return _agent_session_path
             .and_then(AgentSessionRef::path)
@@ -165,6 +174,7 @@ pub fn is_reserved_native_state_source(source: &str, agent: &str) -> bool {
         (source, agent),
         ("herdr:claude", "claude")
             | ("herdr:codex", "codex")
+            | ("herdr:codebuddy", "codebuddy")
             | ("herdr:copilot", "copilot")
             | ("herdr:devin", "devin")
             | ("herdr:droid", "droid")
@@ -185,6 +195,12 @@ pub fn session_ref_from_snapshot(
         return None;
     }
     let session_ref = match (agent, kind) {
+        ("codebuddy", AgentSessionRefKind::Id) => {
+            if !valid_codebuddy_session_id(value) {
+                return None;
+            }
+            AgentSessionRef::id(value)?
+        }
         ("pi" | "omp", AgentSessionRefKind::Path) => AgentSessionRef::path(value)?,
         (_, AgentSessionRefKind::Id) => AgentSessionRef::id(value)?,
         _ => return None,
@@ -211,6 +227,15 @@ pub fn plan(source: &str, agent: &str, session_ref: &AgentSessionRef) -> Option<
         }
         ("herdr:codex", "codex", AgentSessionRefKind::Id) => {
             vec!["codex".into(), "resume".into(), session_ref.value.clone()]
+        }
+        ("herdr:codebuddy", "codebuddy", AgentSessionRefKind::Id)
+            if valid_codebuddy_session_id(&session_ref.value) =>
+        {
+            vec![
+                "codebuddy".into(),
+                "--resume".into(),
+                session_ref.value.clone(),
+            ]
         }
         ("herdr:copilot", "copilot", AgentSessionRefKind::Id) => {
             vec!["copilot".into(), format!("--resume={}", session_ref.value)]
@@ -330,6 +355,7 @@ pub(crate) fn is_official_agent_source(source: &str, agent: &str) -> bool {
         (source, agent),
         ("herdr:claude", "claude")
             | ("herdr:codex", "codex")
+            | ("herdr:codebuddy", "codebuddy")
             | ("herdr:copilot", "copilot")
             | ("herdr:devin", "devin")
             | ("herdr:droid", "droid")
@@ -351,6 +377,16 @@ pub(crate) fn is_official_agent_source(source: &str, agent: &str) -> bool {
 
 fn valid_session_id(value: &str) -> bool {
     !value.is_empty() && value.len() <= MAX_SESSION_ID_LEN && !value.chars().any(char::is_control)
+}
+
+fn valid_codebuddy_session_id(value: &str) -> bool {
+    let mut bytes = value.bytes();
+    value.len() <= MAX_CODEBUDDY_SESSION_ID_LEN
+        && bytes
+            .next()
+            .is_some_and(|byte| byte.is_ascii_alphanumeric())
+        && bytes
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b':' | b'-'))
 }
 
 fn valid_session_path(value: &str) -> bool {
@@ -408,6 +444,10 @@ mod tests {
     fn native_state_reservation_excludes_full_lifecycle_sources() {
         assert!(is_reserved_native_state_source("herdr:claude", "claude"));
         assert!(is_reserved_native_state_source("herdr:codex", "codex"));
+        assert!(is_reserved_native_state_source(
+            "herdr:codebuddy",
+            "codebuddy"
+        ));
         assert!(is_reserved_native_state_source("herdr:devin", "devin"));
         assert!(!is_reserved_native_state_source("herdr:kimi", "kimi"));
         assert!(!is_reserved_native_state_source(
@@ -837,6 +877,117 @@ mod tests {
         );
         assert_eq!(normalize_session_start_source(Some("other".into())), None);
         assert_eq!(normalize_session_start_source(None), None);
+    }
+
+    #[test]
+    fn codebuddy_session_ids_are_strict_and_source_scoped() {
+        let max_id = "a".repeat(128);
+        for valid in ["a", "0", "Z9", "a.b_c:d-e", max_id.as_str()] {
+            let reported =
+                session_ref_from_report("herdr:codebuddy", "codebuddy", Some(valid.into()), None)
+                    .unwrap_or_else(|| panic!("valid CodeBuddy ID should be reported: {valid:?}"));
+            assert_eq!(reported.kind, AgentSessionRefKind::Id);
+            assert_eq!(reported.value, valid);
+
+            let snapshot = session_ref_from_snapshot(
+                "herdr:codebuddy",
+                "codebuddy",
+                AgentSessionRefKind::Id,
+                valid,
+            )
+            .unwrap_or_else(|| panic!("valid CodeBuddy ID should restore: {valid:?}"));
+            assert_eq!(snapshot.session_ref.value, valid);
+
+            let resume = plan("herdr:codebuddy", "codebuddy", &reported)
+                .unwrap_or_else(|| panic!("valid CodeBuddy ID should plan: {valid:?}"));
+            assert_eq!(resume.argv, vec!["codebuddy", "--resume", valid]);
+        }
+
+        let too_long = "a".repeat(129);
+        for invalid in [
+            "",
+            ".leading",
+            "_leading",
+            ":leading",
+            "-leading",
+            "has space",
+            "slash/id",
+            "semi;colon",
+            "non-ascii-é",
+            "newline\n",
+            too_long.as_str(),
+        ] {
+            let session_ref = AgentSessionRef {
+                kind: AgentSessionRefKind::Id,
+                value: invalid.into(),
+            };
+            assert!(
+                session_ref_from_report(
+                    "herdr:codebuddy",
+                    "codebuddy",
+                    Some(invalid.into()),
+                    None,
+                )
+                .is_none(),
+                "invalid CodeBuddy ID should not be reported: {invalid:?}"
+            );
+            assert!(
+                session_ref_from_snapshot(
+                    "herdr:codebuddy",
+                    "codebuddy",
+                    AgentSessionRefKind::Id,
+                    invalid,
+                )
+                .is_none(),
+                "invalid CodeBuddy ID should not restore: {invalid:?}"
+            );
+            assert!(
+                plan("herdr:codebuddy", "codebuddy", &session_ref).is_none(),
+                "invalid CodeBuddy ID should not plan: {invalid:?}"
+            );
+        }
+
+        let session_path = absolute_test_path("codebuddy-session");
+        let path_ref = AgentSessionRef::path(&session_path).unwrap();
+        assert!(session_ref_from_report(
+            "herdr:codebuddy",
+            "codebuddy",
+            None,
+            Some(session_path.clone()),
+        )
+        .is_none());
+        assert!(session_ref_from_snapshot(
+            "herdr:codebuddy",
+            "codebuddy",
+            AgentSessionRefKind::Path,
+            &session_path,
+        )
+        .is_none());
+        assert!(plan("herdr:codebuddy", "codebuddy", &path_ref).is_none());
+
+        let valid_ref = AgentSessionRef::id("codebuddy-session").unwrap();
+        for (source, agent) in [
+            ("custom:codebuddy", "codebuddy"),
+            ("herdr:codebuddy", "qwen"),
+            ("herdr:qwen", "codebuddy"),
+        ] {
+            assert!(
+                session_ref_from_report(source, agent, Some("valid-id".into()), None).is_none()
+            );
+            assert!(
+                session_ref_from_snapshot(source, agent, AgentSessionRefKind::Id, "valid-id",)
+                    .is_none()
+            );
+            assert!(plan(source, agent, &valid_ref).is_none());
+        }
+
+        assert!(session_ref_from_report(
+            "herdr:qwen",
+            "qwen",
+            Some("other agents keep their existing ID rules".into()),
+            None,
+        )
+        .is_some());
     }
 
     #[test]

@@ -58,7 +58,9 @@ MAX_MATCHER_CHARS = 512
 # version, published sha256). Remove an entry once the bundled manifest ships.
 STAGED_PUBLISHED_MANIFESTS: dict[str, tuple[str, str, str]] = {}
 
-UNPUBLISHED_BUNDLED_MANIFESTS: dict[str, tuple[str, str]] = {}
+UNPUBLISHED_BUNDLED_MANIFESTS: dict[str, tuple[str, str]] = {
+    "codebuddy": ("2026.12.22.4", "4af55994fe70f205745f767715606a0b44f284c70d823419b3ba08e236d860fb"),
+}
 
 
 def parse_args() -> argparse.Namespace:

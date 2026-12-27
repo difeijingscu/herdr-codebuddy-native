@@ -278,6 +278,13 @@ pub enum ResponseResult {
         projection_revision: u64,
     },
     Ok {},
+    IntegrationListV2 {
+        integrations: Vec<super::IntegrationInfoV2>,
+    },
+    IntegrationInstallV2 {
+        id: String,
+        details: IntegrationInstallResult,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

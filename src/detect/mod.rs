@@ -72,10 +72,11 @@ pub enum Agent {
     Letta,
     Maki,
     Muse,
+    Codebuddy,
 }
 
 impl Agent {
-    pub const ALL: [Self; 24] = [
+    pub const ALL: [Self; 25] = [
         Self::Pi,
         Self::Claude,
         Self::Codex,
@@ -100,9 +101,10 @@ impl Agent {
         Self::Letta,
         Self::Maki,
         Self::Muse,
+        Self::Codebuddy,
     ];
 
-    pub const SCREEN_MANIFEST_AGENTS: [Self; 22] = [
+    pub const SCREEN_MANIFEST_AGENTS: [Self; 23] = [
         Self::Pi,
         Self::Claude,
         Self::Codex,
@@ -125,6 +127,7 @@ impl Agent {
         Self::Letta,
         Self::Maki,
         Self::Muse,
+        Self::Codebuddy,
     ];
 }
 
@@ -154,6 +157,7 @@ pub fn agent_label(agent: Agent) -> &'static str {
         Agent::Letta => "letta",
         Agent::Maki => "maki",
         Agent::Muse => "muse",
+        Agent::Codebuddy => "codebuddy",
     }
 }
 
@@ -189,6 +193,7 @@ pub fn interactive_agent_executable(agent: Agent) -> &'static str {
         Agent::Letta => "letta",
         Agent::Maki => "maki",
         Agent::Muse => "muse",
+        Agent::Codebuddy => "codebuddy",
     }
 }
 
@@ -229,6 +234,7 @@ fn lookup_agent(name: &str) -> Option<Agent> {
         "letta" | "letta-code" | "letta code" => Some(Agent::Letta),
         "maki" => Some(Agent::Maki),
         "muse" | "muse-code" | "muse-cli" => Some(Agent::Muse),
+        "codebuddy" => Some(Agent::Codebuddy),
         _ if is_muse_versioned_binary(name) => Some(Agent::Muse),
         _ => None,
     }
@@ -353,6 +359,7 @@ pub(crate) fn session_identity_only_integration(source: &str, agent_label: &str)
             | ("herdr:qwen", "qwen")
             | ("herdr:letta", "letta")
             | ("herdr:antigravity_cli", "agy")
+            | ("herdr:codebuddy", "codebuddy")
     )
 }
 
@@ -409,7 +416,7 @@ fn normalized_process_name(process: &crate::platform::ForegroundProcess) -> Stri
             {
                 if matches!(
                     identify_agent(&wrapped_agent),
-                    Some(Agent::Qwen | Agent::Cline | Agent::Letta)
+                    Some(Agent::Qwen | Agent::Cline | Agent::Letta | Agent::Codebuddy)
                 ) {
                     return wrapped_agent;
                 }
@@ -1036,6 +1043,8 @@ mod tests {
         assert_eq!(identify_agent("muse-cli"), Some(Agent::Muse));
         assert_eq!(identify_agent("muse-bin-0.1.0-R708.1"), Some(Agent::Muse));
         assert_eq!(identify_agent("muse-bin-1.2.3"), Some(Agent::Muse));
+        assert_eq!(identify_agent("codebuddy"), Some(Agent::Codebuddy));
+        assert_eq!(identify_agent("codebuddy.exe"), Some(Agent::Codebuddy));
         assert_eq!(
             identify_agent("/home/user/.local/bin/muse-bin-0.2.1-R1215.1"),
             Some(Agent::Muse)
@@ -1072,6 +1081,7 @@ mod tests {
         assert_eq!(parse_agent_label("letta-code"), Some(Agent::Letta));
         assert_eq!(parse_agent_label("maki"), Some(Agent::Maki));
         assert_eq!(parse_agent_label("kilo-code"), Some(Agent::Kilo));
+        assert_eq!(parse_agent_label("codebuddy"), Some(Agent::Codebuddy));
     }
 
     #[test]
@@ -1117,6 +1127,7 @@ mod tests {
             (Agent::Letta, "letta"),
             (Agent::Maki, "maki"),
             (Agent::Muse, "muse"),
+            (Agent::Codebuddy, "codebuddy"),
         ];
         assert_eq!(expected.len(), Agent::ALL.len());
         for (agent, executable) in expected {
@@ -1148,6 +1159,7 @@ mod tests {
             ("herdr:qwen", "qwen", Agent::Qwen),
             ("herdr:letta", "letta", Agent::Letta),
             ("herdr:antigravity_cli", "agy", Agent::Antigravity),
+            ("herdr:codebuddy", "codebuddy", Agent::Codebuddy),
         ] {
             assert!(!full_lifecycle_hook_authority(source, label));
             assert!(session_identity_only_integration(source, label));
@@ -1168,6 +1180,9 @@ mod tests {
         assert_eq!(identify_agent("muse-bin"), None);
         assert_eq!(identify_agent("muse-bin-"), None);
         assert_eq!(identify_agent("muse-binary"), None);
+        assert_eq!(identify_agent("cbc"), None);
+        assert_eq!(parse_agent_label("cbc"), None);
+        assert_eq!(identify_agent("codebuddy-helper"), None);
     }
 
     #[test]
@@ -1789,6 +1804,56 @@ mod tests {
             identify_agent_in_job(&job),
             Some((Agent::Mastracode, "mastracode".to_string()))
         );
+    }
+
+    #[test]
+    fn identify_agent_in_job_detects_windows_node_wrapped_codebuddy() {
+        let script = r"C:\Users\user\AppData\Roaming\npm\node_modules\@tencent-ai\codebuddy-code\bin\codebuddy";
+        for (name, argv) in [
+            (
+                "node.exe",
+                vec![r"C:\Program Files\nodejs\node.exe", script],
+            ),
+            ("MainThread", vec!["node.exe", script]),
+        ] {
+            let job = crate::platform::ForegroundJob {
+                process_group_id: 123,
+                processes: vec![foreground_process(123, name, &argv)],
+            };
+
+            assert_eq!(
+                identify_agent_in_job(&job),
+                Some((Agent::Codebuddy, "codebuddy".to_string()))
+            );
+        }
+        assert_eq!(identify_agent(script), Some(Agent::Codebuddy));
+    }
+
+    #[test]
+    fn identify_agent_in_job_rejects_unrelated_codebuddy_node_scripts_and_args() {
+        for name in ["node.exe", "MainThread"] {
+            for argv in [
+                vec!["node.exe"],
+                vec!["node.exe", "/path/to/other.js", "codebuddy"],
+                vec!["node.exe", "/path/to/other", "/path/to/codebuddy"],
+                vec!["node.exe", "-e", "codebuddy"],
+                vec!["node.exe", "--eval=require('codebuddy')"],
+                vec!["node.exe", "-p", "codebuddy"],
+                vec!["node.exe", "/path/to/codebuddy-helper"],
+                vec!["node.exe", "--require", "codebuddy", "/path/to/app.js"],
+            ] {
+                let job = crate::platform::ForegroundJob {
+                    process_group_id: 123,
+                    processes: vec![foreground_process(123, name, &argv)],
+                };
+
+                assert_eq!(
+                    identify_agent_in_job(&job),
+                    None,
+                    "name: {name}, argv: {argv:?}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -1552,6 +1552,10 @@ impl TerminalState {
                 "herdr:codex",
                 "codex",
                 Some("startup" | "clear" | "resume" | "compact")
+            ) | (
+                "herdr:codebuddy",
+                "codebuddy",
+                Some("startup" | "clear" | "resume")
             ) | ("herdr:mastracode", "mastracode", Some("startup"))
                 | ("herdr:hermes", "hermes", Some("startup" | "new" | "resume"))
                 | ("herdr:opencode", "opencode", Some("select"))
@@ -1743,7 +1747,10 @@ impl TerminalState {
             }
             return None;
         }
-        if !unsequenced_selection && !self.accept_hook_report(&source, seq) {
+        // CodeBuddy can report SessionStart before foreground detection.
+        // Preserve the existing sequence policy for all other integrations.
+        let defer_sequence = source == "herdr:codebuddy" && agent_label == "codebuddy";
+        if !unsequenced_selection && !defer_sequence && !self.accept_hook_report(&source, seq) {
             return None;
         }
         if self.known_agent_label_conflicts_with_detected_agent(&agent_label) {
@@ -1797,6 +1804,9 @@ impl TerminalState {
             &session_ref,
         );
         if replaced_hook_session.is_some() && !session_replacement_allowed {
+            return None;
+        }
+        if defer_sequence && !self.accept_hook_report(&source, seq) {
             return None;
         }
 
@@ -1865,9 +1875,16 @@ impl TerminalState {
         session_ref: &crate::agent_resume::AgentSessionRef,
         session_start_source: Option<&str>,
     ) -> bool {
-        (source, agent_label) != ("herdr:grok", "grok")
-            && Self::session_start_source_is_recognized(session_start_source)
-            && self.foreground_agent_confirms_session_owner(source, agent_label, session_ref)
+        let allowed = match (source, agent_label) {
+            ("herdr:grok", "grok") => false,
+            ("herdr:codebuddy", "codebuddy") => Self::session_report_allows_session_replacement(
+                source,
+                agent_label,
+                session_start_source,
+            ),
+            _ => Self::session_start_source_is_recognized(session_start_source),
+        };
+        allowed && self.foreground_agent_confirms_session_owner(source, agent_label, session_ref)
     }
 
     fn foreground_agent_confirms_hook_authority_takeover(
@@ -5266,6 +5283,145 @@ mod tests {
                 .as_ref()
                 .map(|session| session.session_ref.value.as_str()),
             Some("qwen-parent")
+        );
+    }
+
+    #[test]
+    fn codebuddy_lifecycle_session_ref_replaces_existing_session_ref() {
+        for session_start_source in ["startup", "clear", "resume"] {
+            let mut terminal = test_terminal();
+            terminal.set_detected_state(Some(Agent::Codebuddy), AgentState::Idle);
+            terminal
+                .set_agent_session_ref(
+                    "herdr:codebuddy".into(),
+                    "codebuddy".into(),
+                    crate::agent_resume::AgentSessionRef::id("codebuddy-session"),
+                    Some(20),
+                )
+                .expect("initial session should be accepted");
+
+            let next_session = format!("codebuddy-{session_start_source}-session");
+            let mutation = terminal
+                .set_agent_session_ref_for_session_start(
+                    "herdr:codebuddy".into(),
+                    "codebuddy".into(),
+                    crate::agent_resume::AgentSessionRef::id(&next_session),
+                    Some(21),
+                    Some(session_start_source.into()),
+                )
+                .unwrap_or_else(|| panic!("{session_start_source} should replace the session"));
+
+            assert!(mutation.session_ref_changed);
+            assert_eq!(
+                terminal
+                    .persisted_agent_session
+                    .as_ref()
+                    .map(|session| session.session_ref.value.as_str()),
+                Some(next_session.as_str())
+            );
+        }
+    }
+
+    #[test]
+    fn codebuddy_session_ref_does_not_replace_without_foreground_codebuddy() {
+        let mut terminal = test_terminal();
+        terminal
+            .set_agent_session_ref(
+                "herdr:codebuddy".into(),
+                "codebuddy".into(),
+                crate::agent_resume::AgentSessionRef::id("codebuddy-parent"),
+                Some(20),
+            )
+            .expect("initial session should be accepted");
+
+        let mutation = terminal.set_agent_session_ref_for_session_start(
+            "herdr:codebuddy".into(),
+            "codebuddy".into(),
+            crate::agent_resume::AgentSessionRef::id("codebuddy-resumed"),
+            Some(21),
+            Some("resume".into()),
+        );
+
+        assert!(mutation.is_none());
+        assert_eq!(
+            terminal
+                .persisted_agent_session
+                .as_ref()
+                .map(|session| session.session_ref.value.as_str()),
+            Some("codebuddy-parent")
+        );
+    }
+
+    #[test]
+    fn codebuddy_takeover_requires_supported_source_and_only_consumes_accepted_seq() {
+        let mut terminal = test_terminal();
+        terminal.set_persisted_agent_session(crate::agent_resume::PersistedAgentSession {
+            source: "herdr:codex".into(),
+            agent: "codex".into(),
+            session_ref: crate::agent_resume::AgentSessionRef::id("original").unwrap(),
+        });
+        let report = |terminal: &mut TerminalState, event: &str, seq| {
+            terminal.set_agent_session_ref_for_session_start(
+                "herdr:codebuddy".into(),
+                "codebuddy".into(),
+                crate::agent_resume::AgentSessionRef::id("next"),
+                Some(seq),
+                Some(event.into()),
+            )
+        };
+        assert!(report(&mut terminal, "resume", 7).is_none());
+        terminal.set_detected_state(Some(Agent::Codebuddy), AgentState::Idle);
+        for event in ["compact", "new", "fork", "select"] {
+            assert!(report(&mut terminal, event, 8).is_none());
+        }
+        assert_eq!(
+            terminal.persisted_agent_session.as_ref().unwrap().agent,
+            "codex"
+        );
+        assert!(
+            report(&mut terminal, "resume", 7)
+                .unwrap()
+                .session_ref_changed
+        );
+        assert!(report(&mut terminal, "resume", 7).is_none());
+        assert_eq!(
+            terminal.persisted_agent_session.as_ref().unwrap().agent,
+            "codebuddy"
+        );
+    }
+
+    #[test]
+    fn codebuddy_stale_session_report_does_not_replace_existing_session_ref() {
+        let mut terminal = test_terminal();
+        terminal.set_detected_state(Some(Agent::Codebuddy), AgentState::Idle);
+        terminal
+            .set_agent_session_ref(
+                "herdr:codebuddy".into(),
+                "codebuddy".into(),
+                crate::agent_resume::AgentSessionRef::id("codebuddy-current"),
+                Some(20),
+            )
+            .expect("initial session should be accepted");
+
+        let mutation = terminal.set_agent_session_ref_for_session_start(
+            "herdr:codebuddy".into(),
+            "codebuddy".into(),
+            crate::agent_resume::AgentSessionRef::id("codebuddy-stale"),
+            Some(19),
+            Some("resume".into()),
+        );
+
+        assert!(mutation.is_none());
+        assert_eq!(
+            terminal.hook_report_sequences.get("herdr:codebuddy"),
+            Some(&20)
+        );
+        assert_eq!(
+            terminal
+                .persisted_agent_session
+                .as_ref()
+                .map(|session| session.session_ref.value.as_str()),
+            Some("codebuddy-current")
         );
     }
 

@@ -2162,6 +2162,18 @@
           ],
           "type": "object"
         },
+        "IntegrationInstallV2Params": {
+          "description": "Keep the original integration target vocabulary closed for older clients.",
+          "properties": {
+            "id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "id"
+          ],
+          "type": "object"
+        },
         "IntegrationTarget": {
           "enum": [
             "pi",
@@ -6312,6 +6324,38 @@
             "params"
           ],
           "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "integration.list_v2",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/EmptyParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "integration.install_v2",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/IntegrationInstallV2Params"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
         }
       ],
       "properties": {
@@ -7611,6 +7655,43 @@
           ],
           "type": "object"
         },
+        "IntegrationInfoV2": {
+          "properties": {
+            "available": {
+              "type": "boolean"
+            },
+            "command": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "installable": {
+              "default": false,
+              "type": "boolean"
+            },
+            "label": {
+              "type": "string"
+            },
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "state": {
+              "$ref": "#/schemas/success_response/$defs/IntegrationStateV2"
+            }
+          },
+          "required": [
+            "id",
+            "label",
+            "command",
+            "available",
+            "state"
+          ],
+          "type": "object"
+        },
         "IntegrationInstallResult": {
           "properties": {
             "messages": {
@@ -7630,6 +7711,15 @@
             "not_installed",
             "current",
             "outdated"
+          ],
+          "type": "string"
+        },
+        "IntegrationStateV2": {
+          "enum": [
+            "not_installed",
+            "current",
+            "outdated",
+            "unknown"
           ],
           "type": "string"
         },
@@ -10413,6 +10503,45 @@
               },
               "required": [
                 "type"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "integrations": {
+                  "items": {
+                    "$ref": "#/schemas/success_response/$defs/IntegrationInfoV2"
+                  },
+                  "type": "array"
+                },
+                "type": {
+                  "const": "integration_list_v2",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "integrations"
+              ],
+              "type": "object"
+            },
+            {
+              "properties": {
+                "details": {
+                  "$ref": "#/schemas/success_response/$defs/IntegrationInstallResult"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "type": {
+                  "const": "integration_install_v2",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "id",
+                "details"
               ],
               "type": "object"
             }

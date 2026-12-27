@@ -316,6 +316,7 @@ fn every_dialog_and_menu_occludes_its_panel_not_the_whole_screen() {
             theme_preview: None,
             original_palette: palette,
             integrations: Vec::new(),
+            integrations_v2: false,
             integration_messages: Vec::new(),
             loading_integrations: false,
             installing_integrations: false,

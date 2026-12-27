@@ -66,10 +66,9 @@ pub(super) fn render_settings_overlay(
     );
 
     let integration_badge = integration_updates_available
-        || settings
-            .integrations
-            .iter()
-            .any(|integration| integration.state == crate::api::schema::IntegrationState::Outdated);
+        || settings.integrations.iter().any(|integration| {
+            integration.state == crate::api::schema::IntegrationStateV2::Outdated
+        });
     let mut tab_x = inner.x;
     let mut tab_hits = Vec::new();
     for section in ClientSettingsSection::ALL {
@@ -301,6 +300,9 @@ fn render_integrations(
     settings: &ClientSettingsOverlay,
     palette: &Palette,
 ) {
+    if area.height == 0 {
+        return;
+    }
     put_text(
         buffer,
         area.x,
@@ -312,6 +314,9 @@ fn render_integrations(
             .bg(palette.panel_bg)
             .add_modifier(Modifier::BOLD),
     );
+    if area.height == 1 {
+        return;
+    }
     put_text(
         buffer,
         area.x,
@@ -320,6 +325,9 @@ fn render_integrations(
         "enable session restore and, where supported, direct status updates",
         Style::default().fg(palette.overlay1).bg(palette.panel_bg),
     );
+    if area.height <= 3 {
+        return;
+    }
     if settings.loading_integrations {
         put_text(
             buffer,
@@ -331,7 +339,7 @@ fn render_integrations(
         );
         return;
     }
-    if settings.integrations.is_empty() {
+    if settings.integrations.is_empty() && settings.integration_messages.is_empty() {
         put_text(
             buffer,
             area.x,
@@ -342,20 +350,44 @@ fn render_integrations(
         );
         return;
     }
-    for (index, integration) in settings.integrations.iter().enumerate() {
+    let message_rows = settings
+        .integration_messages
+        .len()
+        .min(6)
+        .min(usize::from(area.height.saturating_sub(5)));
+    let visible = usize::from(area.height.saturating_sub(3)).saturating_sub(message_rows);
+    let first = settings.selected.saturating_add(1).saturating_sub(visible);
+    // Leave a gap after the longest built-in label, even when clipped.
+    let label_width = area.width.saturating_sub(20).clamp(10, 15);
+    let status_offset = 3 + label_width + 1;
+    for (index, integration) in settings
+        .integrations
+        .iter()
+        .skip(first)
+        .take(visible)
+        .enumerate()
+    {
         let y = area.y + 3 + index as u16;
         if y >= area.bottom() {
             break;
         }
         let (marker, color, status) = match integration.state {
-            crate::api::schema::IntegrationState::Current => ("✓", palette.green, "installed"),
-            crate::api::schema::IntegrationState::Outdated => {
+            _ if integration.reason.is_some() => (
+                "!",
+                palette.yellow,
+                integration.reason.as_deref().unwrap_or_default(),
+            ),
+            crate::api::schema::IntegrationStateV2::Unknown => {
+                ("?", palette.overlay0, "unsupported")
+            }
+            crate::api::schema::IntegrationStateV2::Current => ("✓", palette.green, "installed"),
+            crate::api::schema::IntegrationStateV2::Outdated => {
                 ("↻", palette.yellow, "update available")
             }
-            crate::api::schema::IntegrationState::NotInstalled if integration.available => {
+            crate::api::schema::IntegrationStateV2::NotInstalled if integration.available => {
                 ("+", palette.accent, "available")
             }
-            crate::api::schema::IntegrationState::NotInstalled => {
+            crate::api::schema::IntegrationStateV2::NotInstalled => {
                 ("–", palette.overlay0, "not found")
             }
         };
@@ -371,23 +403,29 @@ fn render_integrations(
             buffer,
             area.x + 3,
             y,
-            11.min(area.width.saturating_sub(3)),
-            &format!("{:<9}", integration.label),
-            Style::default().fg(palette.subtext0).bg(palette.panel_bg),
+            label_width,
+            &integration.label,
+            Style::default()
+                .fg(if first + index == settings.selected {
+                    palette.accent
+                } else {
+                    palette.subtext0
+                })
+                .bg(palette.panel_bg),
         );
         put_text(
             buffer,
-            area.x + 14,
+            area.x + status_offset,
             y,
-            area.width.saturating_sub(14),
+            area.width.saturating_sub(status_offset),
             status,
             Style::default().fg(palette.overlay1).bg(palette.panel_bg),
         );
     }
     let message_y = area
         .y
-        .saturating_add(4)
-        .saturating_add(settings.integrations.len() as u16);
+        .saturating_add(3)
+        .saturating_add(settings.integrations.len().min(visible) as u16);
     for (offset, message) in settings.integration_messages.iter().take(6).enumerate() {
         let y = message_y.saturating_add(offset as u16);
         if y >= area.bottom() {
@@ -402,11 +440,12 @@ fn render_integrations(
             Style::default().fg(palette.overlay1).bg(palette.panel_bg),
         );
     }
-    if settings.installing_integrations && message_y < area.bottom() {
+    let installing_y = message_y.saturating_add(settings.integration_messages.len().min(6) as u16);
+    if settings.installing_integrations && installing_y < area.bottom() {
         put_text(
             buffer,
             area.x,
-            message_y,
+            installing_y,
             area.width,
             " installing…",
             Style::default().fg(palette.overlay1).bg(palette.panel_bg),

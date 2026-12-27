@@ -1,3 +1,79 @@
+# herdr-codebuddy-native · V1.0
+
+本仓库在 [Herdr](https://github.com/herdrdev/herdr) 中加入 CodeBuddy Code 原生集成。开发基线为 **Herdr 0.9.5 的 master 开发快照**。移植时请以表中的完整提交号为准，直接从上游 `v0.9.5` 标签计算差异会混入其他上游改动。
+
+| 项目 | V1.0 基线 |
+| --- | --- |
+| 上游仓库 | [herdrdev/herdr](https://github.com/herdrdev/herdr) |
+| 上游提交 | [`fc0f99a5c54e40e60270c4f91c20ebaef03bb924`](https://github.com/herdrdev/herdr/commit/fc0f99a5c54e40e60270c4f91c20ebaef03bb924) |
+| 提交日期和标题 | 2026-12-05 · `docs: publish preview documentation` |
+| 本仓库版本 | Git 标签 `V1.0`，默认分支 `main` |
+| 程序版本 | 保留上游 Cargo 版本 `0.9.5`，可用 `git describe --tags --exact-match` 核对检出的定制版本 |
+| 实机验证 | Windows x86_64、PowerShell、CodeBuddy Code 2.191.3 和 2.191.5 |
+
+## 原生集成
+
+Herdr 通过前台进程和终端画面识别 CodeBuddy 的工作、空闲及等待审批状态。未安装 Hook 时也能识别状态。安装后，SessionStart Hook 上报主会话 ID，支持在 Herdr 重启后通过 `codebuddy --resume <id>` 继续对话。恢复后请核对当前模型，启动时的模型参数不会自动重放。
+
+Settings 和首次引导支持安装与修复。客户端和服务端同时支持 `integration.list_v2` 和 `integration.install_v2` 时，界面才显示 CodeBuddy。旧版连接继续使用 v1。
+
+## 从源码构建和安装
+
+使用仓库的 Rust 工具链、Zig 0.16.0、Python 3 和 just。Windows 需要 MSVC 与 Windows SDK。以下命令适用于新克隆的本仓库。
+
+```powershell
+git switch --detach V1.0
+just build
+& .\target\release\herdr.exe integration status
+```
+
+Windows 部署时将 `herdr.exe`、`conpty` 和 `THIRD-PARTY-NOTICES` 一起复制到独立目录。点击 Windows 通知跳转依赖配套的 `OpenConsole.exe`。下方上游 README 中的安装与更新命令面向官方版本，可能替换本地定制版。
+
+**从旧 Bridge 迁移时先备份 CodeBuddy 配置和 Herdr 会话。** 退出 CodeBuddy，检查旧 Hook 分组，保留同组的第三方命令和部署目录中的自定义文件。使用旧插件的 Remove CodeBuddy hooks 操作移除注册及报告脚本，再禁用插件。仅禁用插件仍会留下 Hook。确认冲突已清除后执行以下命令。
+
+```powershell
+& .\target\release\herdr.exe integration install codebuddy
+& .\target\release\herdr.exe integration status
+```
+
+预期状态为 `codebuddy: current`。保存工作后，使用定制版启动服务并新开 CodeBuddy 窗格。旧快照可能仍优先使用 Bridge 留下的恢复命令。回退时先用定制版执行 `integration uninstall codebuddy`，再恢复旧插件及其注册。详见[集成说明](docs/next/website/src/content/docs/integrations.mdx)。
+
+## 后续移植和升级
+
+从私有仓库全新克隆后，`origin` 指向本仓库。首次添加上游远端后，可以直接查看本版的完整改动。
+
+```bash
+git remote add upstream https://github.com/herdrdev/herdr.git
+git fetch upstream master --no-tags
+git diff --stat fc0f99a5c54e40e60270c4f91c20ebaef03bb924 V1.0
+git log --oneline fc0f99a5c54e40e60270c4f91c20ebaef03bb924..V1.0
+```
+
+V1.0 的定制改动集中在一个提交中。先选定并记录新的上游提交，再从新基线创建移植分支。以下示例采用刚获取的 `upstream/master`，后续版本请使用对应的定制提交范围。
+
+```bash
+git switch -c port/codebuddy-next --no-track upstream/master
+git rev-parse HEAD
+git cherry-pick V1.0
+just check
+python scripts/agent_detection_manifest_check.py
+```
+
+遇到冲突时先解决并执行 `git cherry-pick --continue`，再运行检查。重点复核以下位置。
+
+| 范围 | 主要文件 |
+| --- | --- |
+| 进程和画面检测 | `src/detect/`、`scripts/agent_detection_manifest_check.py` |
+| Hook 注册、修复及卸载 | `src/integration/codebuddy.rs`、`src/integration/assets/codebuddy/` |
+| 会话身份及恢复 | `src/terminal/state.rs`、`src/agent_resume.rs`、`src/persist/restore.rs` |
+| CLI、API 与设置页 | `src/cli/integration.rs`、`src/api/schema/`、`src/app/api/integrations.rs`、`src/client/shell/` |
+
+升级时保留旧接口兼容性，重新检查上游是否已包含 CodeBuddy 或发布检测清单。更新本表中的基线、日期和版本，复测审批、后台通知、双击 Esc 中断、冷重启恢复及卸载回退。V1.0 尚未完成原生 Unix 和混合版本 SSH 实机验证。
+
+上游许可证见 [Apache-2.0](LICENSE)。以下保留上游项目说明。
+
+---
+
 # herdr
 
 

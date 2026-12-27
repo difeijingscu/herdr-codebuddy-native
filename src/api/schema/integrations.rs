@@ -80,3 +80,57 @@ pub struct IntegrationInstallResult {
 pub struct IntegrationUninstallResult {
     pub messages: Vec<String>,
 }
+
+/// Keep the original integration target vocabulary closed for older clients.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct IntegrationInstallV2Params {
+    pub id: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum IntegrationStateV2 {
+    NotInstalled,
+    Current,
+    Outdated,
+    #[serde(other)]
+    Unknown,
+}
+
+impl From<IntegrationState> for IntegrationStateV2 {
+    fn from(state: IntegrationState) -> Self {
+        match state {
+            IntegrationState::Current => Self::Current,
+            IntegrationState::Outdated => Self::Outdated,
+            IntegrationState::NotInstalled => Self::NotInstalled,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct IntegrationInfoV2 {
+    pub id: String,
+    pub label: String,
+    pub command: String,
+    pub available: bool,
+    pub state: IntegrationStateV2,
+    #[serde(default)]
+    pub installable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+impl From<IntegrationInfo> for IntegrationInfoV2 {
+    fn from(info: IntegrationInfo) -> Self {
+        Self {
+            id: crate::integration::integration_target_label(info.target).into(),
+            label: info.label,
+            command: info.command,
+            available: info.available,
+            state: info.state.into(),
+            installable: info.state == IntegrationState::Outdated
+                || (info.available && info.state == IntegrationState::NotInstalled),
+            reason: None,
+        }
+    }
+}

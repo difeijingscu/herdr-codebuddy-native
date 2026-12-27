@@ -1226,6 +1226,108 @@ mod tests {
     }
 
     #[test]
+    fn codebuddy_session_round_trip_resumes_once_without_reported_argv() {
+        let mut state = crate::app::AppState::test_with_adversarial_identity_state();
+        let tab = &state.workspaces[0].tabs[0];
+        let root = tab.root_pane;
+        let terminal = state
+            .terminals
+            .get_mut(&tab.panes[&root].attached_terminal_id)
+            .unwrap();
+        terminal.set_detected_state(Some(crate::detect::Agent::Codebuddy), AgentState::Idle);
+        for (seq, event, id) in [(1, "startup", "first"), (2, "clear", "second")] {
+            let session = crate::agent_resume::session_ref_from_report(
+                "herdr:codebuddy",
+                "codebuddy",
+                Some(id.into()),
+                None,
+            );
+            terminal
+                .set_agent_session_ref_for_session_start(
+                    "herdr:codebuddy".into(),
+                    "codebuddy".into(),
+                    session,
+                    Some(seq),
+                    Some(event.into()),
+                )
+                .expect("foreground session report");
+        }
+        state.assert_invariants_for_test();
+        let snapshot = super::super::snapshot::capture(
+            &state.workspaces,
+            &state.terminals,
+            &crate::terminal::TerminalRuntimeRegistry::new(),
+            state.active,
+            state.selected,
+        );
+        let saved = serde_json::to_vec(&snapshot).unwrap();
+        let restored: super::super::snapshot::SessionSnapshot =
+            serde_json::from_slice(&saved).unwrap();
+        let pane = &restored.workspaces[0].tabs[0].panes[&root.raw()];
+        let session = pane.agent_session.as_ref().unwrap();
+        assert_eq!(session.source, "herdr:codebuddy");
+        assert_eq!(session.value, "second");
+        assert!(pane.agent_resume.is_none());
+
+        let mut resumed = HashSet::new();
+        let mut restore = AgentRestoreState {
+            enabled: false,
+            resumed_sessions: &mut resumed,
+        };
+        let cwd = std::path::Path::new("/project");
+        let startup = |restore: &mut AgentRestoreState<'_>| {
+            pane_restore_startup(
+                Some(session),
+                saved_reported_resume(pane),
+                cwd,
+                None,
+                restore,
+            )
+        };
+        assert!(startup(&mut restore).restore_plan.is_none());
+        restore.enabled = true;
+        assert_eq!(
+            startup(&mut restore).restore_plan.unwrap().argv,
+            ["codebuddy", "--resume", "second"]
+        );
+        let duplicate = startup(&mut restore);
+        assert!(duplicate.restore_plan.is_none());
+        assert!(duplicate.duplicate_agent_session);
+    }
+
+    #[test]
+    fn codebuddy_bridge_snapshot_keeps_its_reported_resume_separate_from_native_identity() {
+        let pane: super::super::snapshot::PaneSnapshot =
+            serde_json::from_value(serde_json::json!({
+                "cwd": "/project",
+                "agent_resume": {
+                    "source": "codebuddy-bridge",
+                    "agent": "codebuddy",
+                    "argv": ["codebuddy", "--resume", "legacy"]
+                }
+            }))
+            .unwrap();
+        let legacy = saved_reported_resume(&pane).expect("legacy command remains valid");
+        assert!(pane.agent_session.is_none());
+        let native = PaneAgentSessionSnapshot {
+            source: "herdr:codebuddy".into(),
+            agent: "codebuddy".into(),
+            kind: crate::agent_resume::AgentSessionRefKind::Id,
+            value: "native".into(),
+        };
+        for session in [None, Some(&native)] {
+            let mut resumed = HashSet::new();
+            let mut restore = AgentRestoreState {
+                enabled: true,
+                resumed_sessions: &mut resumed,
+            };
+            let startup =
+                pane_restore_startup(session, Some(legacy), &pane.cwd, None, &mut restore);
+            assert_eq!(startup.restore_plan.unwrap().argv, legacy.argv);
+        }
+    }
+
+    #[test]
     fn pane_restore_startup_suppresses_history_for_native_agent_resume() {
         let session = super::super::snapshot::PaneAgentSessionSnapshot {
             source: "herdr:pi".into(),

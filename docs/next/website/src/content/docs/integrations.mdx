@@ -1,6 +1,6 @@
 ---
 title: Integrations
-description: Install Herdr integrations for Pi, OMP, Claude Code, Codex, GitHub Copilot CLI, Devin CLI, Droid, Kimi Code CLI, OpenCode, Kilo Code CLI, Hermes Agent, Qoder CLI, Qwen Code, Letta Code, Cursor Agent CLI, MastraCode, Antigravity CLI, and Grok CLI.
+description: Install Herdr integrations for Pi, OMP, Claude Code, Codex, GitHub Copilot CLI, Devin CLI, Droid, Kimi Code CLI, OpenCode, Kilo Code CLI, Hermes Agent, Qoder CLI, Qwen Code, Letta Code, CodeBuddy Code, Cursor Agent CLI, MastraCode, Antigravity CLI, and Grok CLI.
 ---
 
 Herdr detects the agents it supports automatically. Install an agent's integration so Herdr can resume the same session after a server restart. Some integrations also report the agent's state directly. See [Agents](/docs/agents/) for which agents Herdr supports and which support Herdr themselves.
@@ -24,6 +24,7 @@ herdr integration install hermes
 herdr integration install qodercli
 herdr integration install qwen
 herdr integration install letta
+herdr integration install codebuddy
 herdr integration install cursor
 herdr integration install mastracode
 herdr integration install antigravity-cli
@@ -47,6 +48,7 @@ herdr integration uninstall hermes
 herdr integration uninstall qodercli
 herdr integration uninstall qwen
 herdr integration uninstall letta
+herdr integration uninstall codebuddy
 herdr integration uninstall cursor
 herdr integration uninstall mastracode
 herdr integration uninstall antigravity-cli
@@ -61,7 +63,7 @@ Every integration tells Herdr which session the agent is in, so Herdr can resume
 
 The Pi, OMP, Kimi Code CLI, OpenCode, Kilo Code CLI, and MastraCode integrations also report the agent's state. While they report, Herdr uses them instead of reading the screen. The others leave state to screen detection.
 
-Native session restore requires current Herdr integrations: Pi integration version `2`, OMP version `3`, Claude Code version `6`, Codex version `5`, GitHub Copilot CLI version `2`, Devin CLI version `2`, Droid version `2`, Kimi Code CLI version `3`, Qoder CLI version `2`, Qwen Code version `1`, Letta Code version `1`, Cursor Agent CLI version `1`, Grok CLI version `2`, OpenCode version `5`, Kilo Code CLI version `1`, Hermes Agent version `5`, MastraCode version `1`, or Antigravity CLI version `1`. Check installed versions with `herdr integration status`.
+Native session restore requires current Herdr integrations: Pi integration version `2`, OMP version `3`, Claude Code version `6`, Codex version `5`, GitHub Copilot CLI version `2`, Devin CLI version `2`, Droid version `2`, Kimi Code CLI version `3`, Qoder CLI version `2`, Qwen Code version `1`, Letta Code version `1`, Cursor Agent CLI version `1`, Grok CLI version `2`, OpenCode version `5`, Kilo Code CLI version `1`, Hermes Agent version `5`, MastraCode version `1`, Antigravity CLI version `1`, or CodeBuddy Code version `1`. Check installed versions with `herdr integration status`.
 
 ## Integrate your own agent
 
@@ -328,6 +330,68 @@ The hook reports session identity through Grok's `SessionStart` hook while Grok 
 Herdr uses `~/.grok` by default, or `GROK_HOME` when set. The Grok config directory must already exist. Grok merges every `hooks/*.json` file in that directory, so install writes a self-contained `hooks/herdr.json` with the Herdr `SessionStart` entry next to `hooks/herdr-agent-state.sh` (`hooks/herdr-agent-state.ps1` on Windows), and never edits other hook files. Uninstall removes exactly those two Herdr-owned files.
 
 After Grok emits a session start event, Herdr can use the reported session id to resume the pane with `grok --resume <id>`.
+
+## CodeBuddy Code
+
+Install the CodeBuddy Code hook:
+
+```bash
+herdr integration install codebuddy
+```
+
+The hook reports only the session id of the CodeBuddy process in the pane. It never reports lifecycle state, transcript paths, or prompt content. Herdr finds the `codebuddy` process in a pane and follows the pane's screen and terminal activity for agent state, so a CodeBuddy pane is tracked whether or not the hook is installed.
+
+Herdr uses `~/.codebuddy` by default, or `CODEBUDDY_CONFIG_DIR` when set. The CodeBuddy config directory must already exist. Install writes `hooks/herdr-agent-session.sh` (`hooks/herdr-agent-session.ps1` on Windows) and adds one Herdr group to `settings.json`:
+
+```json
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "^(startup|resume|clear)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash '/home/me/.codebuddy/hooks/herdr-agent-session.sh' session",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+On Windows the command runs the `.ps1` script through `powershell -NoProfile -ExecutionPolicy Bypass -File`. The matcher keeps CodeBuddy from starting the hook for other `SessionStart` sources, and the script forwards the same allowlist as `--session-start-source`.
+
+Herdr edits `settings.json` in place and keeps unrelated settings, hook groups, key order, and whitespace. Repeating the install changes nothing, and a Herdr group left by an older version is replaced instead of duplicated. Uninstall removes only the Herdr group and the managed script, so other `SessionStart` hooks stay registered. A `settings.json` that Herdr cannot parse, or that contains duplicate keys, is left untouched and reported as an error; fix it by hand and reinstall.
+
+Restart CodeBuddy after installing. CodeBuddy sessions that were already running do not pick up the new hook.
+
+Install and uninstall share an empty `.herdr-codebuddy.lock` file in the CodeBuddy config directory. The file stays there after uninstall. Its presence does not mean an operation is running. If another Herdr process is changing the integration, wait for it to finish and check `herdr integration status` before retrying.
+
+Check the installation with `herdr integration status`. A healthy installation shows `codebuddy: current`. If the script or registration is missing, duplicated, or stale, reinstall to repair it. If Herdr cannot safely edit the files, it prints the reason. Resolve that issue before reinstalling. A clean, uninstalled configuration has no CodeBuddy entry. Run `herdr integration status --outdated-only` to see updates and repairs that Herdr can perform.
+
+After CodeBuddy starts a session, Herdr can resume the pane with `codebuddy --resume <id>`. Replacing a saved identity requires CodeBuddy in the foreground and a `startup`, `resume`, or `clear` event. An id must start with an ASCII letter or digit and contain at most 128 ASCII letters, digits, `.`, `_`, `:`, or `-` characters. Herdr ignores invalid ids.
+
+Herdr restores the session id without replaying startup flags such as `--model`. CodeBuddy may select its default model when it resumes. Check the active model before sending your next prompt.
+
+Settings lists CodeBuddy only when the connected server advertises both `integration.list_v2` and `integration.install_v2`. The v1 `integration.list` and `integration.install` methods keep their previous shape and never include CodeBuddy, so older clients and servers keep working.
+
+### Move from the herdr-codebuddy-bridge plugin
+
+The `herdr-codebuddy-bridge` plugin reports full agent state for the same panes through its own reporter. Two integrations cannot own one pane, so a native install refuses to change anything while that plugin's reporter script or hook commands are present. `herdr integration status` reports the reason, and Settings marks CodeBuddy as not installable.
+
+Back up `settings.json` before removing the legacy hooks. The plugin removes entire groups that contain its reporter command. If a group also contains commands from other tools, move those commands into a separate group with the same matcher first. Then remove the legacy hooks and install the native integration.
+
+```bash
+herdr plugin action invoke herdr-codebuddy-bridge.remove-hooks
+herdr integration install codebuddy
+```
+
+Restart CodeBuddy after the native install so it loads the Herdr hook. Uninstalling the native integration never removes a bridge registration, and removing the plugin's hooks does not remove the native integration.
+
+Existing Herdr snapshots can still contain a resume command reported by the bridge. Herdr uses that command first when restoring the pane. To check native restore after migration, start CodeBuddy in a new pane and let Herdr save a fresh snapshot.
 
 ## Custom status labels
 

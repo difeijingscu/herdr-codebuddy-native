@@ -31,8 +31,15 @@ fn integration_status(args: &[String]) -> std::io::Result<i32> {
         }
     };
 
+    use crate::integration::IntegrationStatusKind;
+    let codebuddy = crate::integration::codebuddy::status();
     if outdated_only {
         crate::integration::print_outdated_update_notice();
+        if codebuddy.state == IntegrationStatusKind::Outdated && codebuddy.reason.is_none() {
+            eprintln!(
+                "CodeBuddy needs repair or update. Run `herdr integration install codebuddy`."
+            );
+        }
         return Ok(0);
     }
 
@@ -44,6 +51,16 @@ fn integration_status(args: &[String]) -> std::io::Result<i32> {
             status.expected_version,
         );
         println!("{target}: {state} ({})", status.path.display());
+    }
+
+    if let Some(reason) = codebuddy.reason {
+        println!("codebuddy: {reason}");
+    } else {
+        match codebuddy.state {
+            IntegrationStatusKind::Current => println!("codebuddy: current"),
+            IntegrationStatusKind::Outdated => println!("codebuddy: needs repair or update"),
+            IntegrationStatusKind::NotInstalled => {}
+        }
     }
 
     if let Some(status) = crate::integration::experimental_letta_integration_status() {
@@ -93,6 +110,7 @@ fn integration_install(args: &[String]) -> std::io::Result<i32> {
     let installed = match target {
         IntegrationCommandTarget::Builtin(target) => crate::integration::install_target(target),
         IntegrationCommandTarget::Letta => crate::integration::install_experimental_letta(),
+        IntegrationCommandTarget::Codebuddy => crate::integration::codebuddy::install(),
     };
     match installed {
         Ok(messages) => {
@@ -114,6 +132,7 @@ fn integration_uninstall(args: &[String]) -> std::io::Result<i32> {
     let removed = match target {
         IntegrationCommandTarget::Builtin(target) => crate::integration::uninstall_target(target),
         IntegrationCommandTarget::Letta => crate::integration::uninstall_experimental_letta(),
+        IntegrationCommandTarget::Codebuddy => crate::integration::codebuddy::uninstall(),
     };
     match removed {
         Ok(messages) => {
@@ -139,6 +158,7 @@ fn print_integration_messages(messages: Vec<String>) {
 enum IntegrationCommandTarget {
     Builtin(IntegrationTarget),
     Letta,
+    Codebuddy,
 }
 
 fn parse_integration_target(
@@ -147,13 +167,13 @@ fn parse_integration_target(
 ) -> std::io::Result<Option<IntegrationCommandTarget>> {
     let Some(target) = args.first().map(|arg| arg.as_str()) else {
         eprintln!(
-            "usage: herdr integration {action} <pi|omp|claude|codex|copilot|devin|droid|kimi|opencode|kilo|hermes|qodercli|qwen|letta|cursor|mastracode|grok>"
+            "usage: herdr integration {action} <pi|omp|claude|codex|copilot|devin|droid|kimi|opencode|kilo|hermes|qodercli|qwen|letta|codebuddy|cursor|mastracode|grok>"
         );
         return Ok(None);
     };
     if args.len() != 1 {
         eprintln!(
-            "usage: herdr integration {action} <pi|omp|claude|codex|copilot|devin|droid|kimi|opencode|kilo|hermes|qodercli|qwen|letta|cursor|mastracode|grok>"
+            "usage: herdr integration {action} <pi|omp|claude|codex|copilot|devin|droid|kimi|opencode|kilo|hermes|qodercli|qwen|letta|codebuddy|cursor|mastracode|grok>"
         );
         return Ok(None);
     }
@@ -173,6 +193,7 @@ fn parse_integration_target(
         "qodercli" => IntegrationCommandTarget::Builtin(IntegrationTarget::Qodercli),
         "qwen" => IntegrationCommandTarget::Builtin(IntegrationTarget::Qwen),
         "letta" => IntegrationCommandTarget::Letta,
+        "codebuddy" => IntegrationCommandTarget::Codebuddy,
         "cursor" => IntegrationCommandTarget::Builtin(IntegrationTarget::Cursor),
         "mastracode" => IntegrationCommandTarget::Builtin(IntegrationTarget::Mastracode),
         "antigravity-cli" | "antigravity_cli" => {
@@ -182,7 +203,7 @@ fn parse_integration_target(
         _ => {
             eprintln!("unknown integration target: {target}");
             eprintln!(
-                "currently supported: pi, omp, claude, codex, copilot, devin, droid, kimi, opencode, kilo, hermes, qodercli, qwen, letta, cursor, mastracode, antigravity-cli, grok"
+                "currently supported: pi, omp, claude, codex, copilot, devin, droid, kimi, opencode, kilo, hermes, qodercli, qwen, letta, codebuddy, cursor, mastracode, antigravity-cli, grok"
             );
             return Ok(None);
         }
@@ -207,6 +228,7 @@ fn print_integration_help() {
     eprintln!("  herdr integration install qodercli");
     eprintln!("  herdr integration install qwen");
     eprintln!("  herdr integration install letta");
+    eprintln!("  herdr integration install codebuddy");
     eprintln!("  herdr integration install cursor");
     eprintln!("  herdr integration install mastracode");
     eprintln!("  herdr integration install antigravity-cli");
@@ -225,6 +247,7 @@ fn print_integration_help() {
     eprintln!("  herdr integration uninstall qodercli");
     eprintln!("  herdr integration uninstall qwen");
     eprintln!("  herdr integration uninstall letta");
+    eprintln!("  herdr integration uninstall codebuddy");
     eprintln!("  herdr integration uninstall cursor");
     eprintln!("  herdr integration uninstall mastracode");
     eprintln!("  herdr integration uninstall antigravity-cli");

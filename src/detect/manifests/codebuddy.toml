@@ -1,0 +1,61 @@
+id = "codebuddy"
+version = "2026.12.22.4"
+min_engine_version = 2
+updated_at = "2026-12-22T14:25:00Z"
+
+[[rules]]
+id = "trust_dialog"
+state = "blocked"
+priority = 1000
+region = "bottom_non_empty_lines(10)"
+visible_blocker = true
+contains = [
+  "Trust folder only",
+  "Trust parent folder",
+  "No, exit (escape)",
+  "Enter to confirm · Esc to exit",
+]
+
+[[rules]]
+id = "tool_confirmation"
+state = "blocked"
+priority = 900
+region = "bottom_non_empty_lines(12)"
+visible_blocker = true
+contains = [
+  "Are you sure you want to do this?",
+  "1. Yes",
+  "No, and tell CodeBuddy",
+]
+# Narrow panes split the shortcut mid-word and can move the rest of the
+# option label onto a separate bordered row after it.
+regex = ['(?m)^│[ \t]+[> ]*[0-9]+\. No, and tell CodeBuddy [^\n(]*\(\s*e\s*s\s*c\s*a\s*p\s*e\s*\)[ \t]*│?(?:\s*│[ \t]+[^\n│]*differently[ \t]*│)?\s*│[ \t]*│\s*╰─+╯\s*\z']
+
+# The composer stays visible throughout a turn. Match the live timer above
+# its top border, allowing a wrapping tip between them.
+[[rules]]
+id = "active_turn"
+state = "working"
+priority = 500
+region = "bottom_non_empty_lines(10)"
+visible_working = true
+contains = ["← for agents"]
+regex = ['(?m)^[ \t]*\p{So}[ \t]+[^\n…]+… \((?:\d+m )?\d+s · (?:preparing|processing|waiting for model|streaming|(?:writing|running) REPL)(?:…|(?: · [^)\n]+)?\))[ \t]*\n(?:[ \t]*└ Tip:[^\n]*\n(?:[^\n─]*\n){0,2})?\s*─{3,}[ \t]*\n\s*>[^\n]*\n\s*─{3,}[ \t]*\n[^\n]*← for agents']
+
+[[rules]]
+id = "composer_idle"
+state = "idle"
+priority = 100
+region = "bottom_non_empty_lines(5)"
+visible_idle = true
+contains = ["← for agents"]
+regex = ['(?m)^[ \t]*─{3,}[ \t]*\n(?:[ \t]*\n)*[ \t]*>[^\n]*\n(?:[ \t]*\n)*[ \t]*─{3,}[ \t]*\n(?:[ \t]*\n)*[ \t]*[^\n]*← for agents']
+
+# The Node process appears before the trust dialog or composer. Do not
+# let the known-agent idle fallback mark an unrecognized screen ready.
+[[rules]]
+id = "unrecognized_screen"
+state = "unknown"
+priority = 1
+region = "bottom_non_empty_lines(1)"
+regex = ['^']

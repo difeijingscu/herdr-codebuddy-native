@@ -431,6 +431,10 @@ fn onboarding_completion_persists_and_opens_endpoint_integrations() {
     let mut state = ClientShellState::new(config);
     state.set_snapshot(Box::new(snapshot()));
     state.set_pane_surface(surface());
+    state.set_endpoint_methods(Some(vec![
+        "integration.list_v2".into(),
+        "integration.install_v2".into(),
+    ]));
     state.compose(106, 20).expect("onboarding mouse frame");
     let button = state.hits.overlay_primary;
     let click = state.handle_raw_events(vec![RawInputEvent::Mouse(crossterm::event::MouseEvent {
@@ -446,7 +450,11 @@ fn onboarding_completion_persists_and_opens_endpoint_integrations() {
             ..
         }))
     ));
-    assert_eq!(click.actions.len(), 1);
+    assert!(matches!(
+        &click.actions[..],
+        [ClientShellAction::Endpoint { request, .. }]
+            if matches!(request.method, crate::api::schema::Method::IntegrationListV2(_))
+    ));
 
     let unreadable_path = path.with_extension("dir");
     std::fs::create_dir(&unreadable_path).expect("create unreadable config path");
@@ -472,6 +480,201 @@ fn onboarding_completion_persists_and_opens_endpoint_integrations() {
     std::fs::remove_dir(&unreadable_path).expect("remove unreadable config path");
 
     std::fs::remove_file(path).expect("remove onboarding config");
+}
+
+#[test]
+fn settings_requires_both_integration_v2_methods_and_skips_conflicts() {
+    use crate::api::schema::{IntegrationInfoV2, IntegrationStateV2, Method, ResponseResult};
+    for complete in [false, true] {
+        let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+        state.set_snapshot(Box::new(snapshot()));
+        state.set_pane_surface(surface());
+        let mut methods = vec!["integration.list".into(), "integration.list_v2".into()];
+        if complete {
+            methods.push("integration.install_v2".into());
+        }
+        state.set_endpoint_methods(Some(methods));
+        state.open_settings_overlay();
+        let mut outcome = ClientShellInput::default();
+        state.select_settings_section(ClientSettingsSection::Integrations, &mut outcome);
+        let [ClientShellAction::Endpoint { request, .. }] = &outcome.actions[..] else {
+            panic!("expected list request");
+        };
+        if !complete {
+            assert!(matches!(request.method, Method::IntegrationList(_)));
+            continue;
+        }
+        assert!(matches!(request.method, Method::IntegrationListV2(_)));
+        let cb = IntegrationInfoV2 {
+            id: "codebuddy".into(),
+            label: "CodeBuddy".into(),
+            command: "codebuddy".into(),
+            available: true,
+            state: IntegrationStateV2::NotInstalled,
+            installable: true,
+            reason: None,
+        };
+        let blocked = IntegrationInfoV2 {
+            id: "conflict".into(),
+            state: IntegrationStateV2::Outdated,
+            reason: Some("existing hook".into()),
+            ..cb.clone()
+        };
+        let unknown = IntegrationInfoV2 {
+            id: "future".into(),
+            state: IntegrationStateV2::Unknown,
+            ..cb.clone()
+        };
+        state.handle_endpoint_result(
+            "boot-1",
+            &request.id,
+            Ok(ResponseResult::IntegrationListV2 {
+                integrations: vec![unknown, blocked, cb],
+            }),
+        );
+        assert!(matches!(
+            state.overlay.as_ref(),
+            Some(ClientShellOverlay::Settings(settings))
+                if settings.integrations.first().is_some_and(|item| item.id == "codebuddy")
+        ));
+        let install = state.handle_input_bytes(b"\r");
+        assert!(matches!(install.actions.as_slice(),
+            [ClientShellAction::Endpoint { request, .. }]
+                if matches!(&request.method, Method::IntegrationInstallV2(params) if params.id == "codebuddy")
+        ));
+    }
+}
+
+#[test]
+fn settings_integrations_render_short_windows_and_install_messages_safely() {
+    use crate::api::schema::{IntegrationInfoV2, IntegrationStateV2};
+
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    state.open_settings_overlay();
+    let Some(ClientShellOverlay::Settings(settings)) = state.overlay.as_mut() else {
+        unreachable!("settings overlay")
+    };
+    settings.section = ClientSettingsSection::Integrations;
+    settings.integrations = vec![IntegrationInfoV2 {
+        id: "codebuddy".into(),
+        label: "CodeBuddy".into(),
+        command: "codebuddy".into(),
+        available: true,
+        state: IntegrationStateV2::Current,
+        installable: false,
+        reason: None,
+    }];
+    settings.integrations_v2 = true;
+    settings.integrations.push(IntegrationInfoV2 {
+        id: "antigravity-cli".into(),
+        label: "antigravity-cli".into(),
+        command: "agy".into(),
+        available: false,
+        state: IntegrationStateV2::NotInstalled,
+        installable: false,
+        reason: None,
+    });
+    settings.integration_messages = (0..8).map(|index| format!("installed {index}")).collect();
+    settings.installing_integrations = true;
+
+    for rows in [12, 13, 14, 30] {
+        let frame = state.compose(106, rows).expect("settings frame");
+        let text = frame
+            .cells
+            .chunks(frame.width as usize)
+            .map(|row| {
+                row.iter()
+                    .map(|cell| cell.symbol.as_str())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(text.contains("esc close"), "rows={rows}");
+        assert!(text.contains("↑↓ select"), "rows={rows}");
+        if rows == 30 {
+            assert!(text.contains("antigravity-cli not found"));
+            assert!(text.contains("installed 0"));
+            assert!(text.contains("installed 5"));
+            assert!(!text.contains("installed 6"));
+            assert!(text.contains("installing…"));
+        }
+    }
+}
+
+#[test]
+fn switching_endpoints_retires_loaded_integrations_and_install_replies() {
+    use crate::api::schema::{IntegrationInfoV2, IntegrationStateV2, ResponseResult};
+    use crate::client::endpoint::{
+        ClientEndpointId, ClientEndpointStatus, ProfileId, SavedSshEndpoint,
+    };
+
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    state.set_endpoint_methods(Some(vec![
+        "integration.list_v2".into(),
+        "integration.install_v2".into(),
+    ]));
+    state.open_settings_overlay();
+    let mut outcome = ClientShellInput::default();
+    state.select_settings_section(ClientSettingsSection::Integrations, &mut outcome);
+    let [ClientShellAction::Endpoint { request, .. }] = &outcome.actions[..] else {
+        panic!("expected integration list request");
+    };
+    state.handle_endpoint_result(
+        "boot-1",
+        &request.id,
+        Ok(ResponseResult::IntegrationListV2 {
+            integrations: vec![IntegrationInfoV2 {
+                id: "codebuddy".into(),
+                label: "CodeBuddy".into(),
+                command: "codebuddy".into(),
+                available: true,
+                state: IntegrationStateV2::NotInstalled,
+                installable: true,
+                reason: None,
+            }],
+        }),
+    );
+    let install = state.handle_input_bytes(b"\r");
+    let [ClientShellAction::Endpoint { request, .. }] = &install.actions[..] else {
+        panic!("expected integration install request");
+    };
+    let install_request_id = request.id.clone();
+
+    let profile = SavedSshEndpoint {
+        id: ProfileId::parse("0123456789abcdef0123456789abcdef").unwrap(),
+        label: "Other connection".into(),
+        target: "host".into(),
+        session: "default".into(),
+        enabled: true,
+    };
+    let remote = ClientEndpointId::Ssh(profile.id.clone());
+    state.set_endpoint_catalog(&[profile]);
+    state.set_endpoint_status(&remote, ClientEndpointStatus::Online);
+    state.set_endpoint_snapshot(&remote, Box::new(snapshot()));
+    assert!(state.activate_endpoint_projection(&remote));
+
+    assert!(state.overlay.is_none());
+    assert_eq!(state.pending_integration_installs, 0);
+    assert!(state.pending_requests.is_empty());
+    let mut stale_install = ClientShellInput::default();
+    state.apply_settings_choice(&mut stale_install);
+    assert!(stale_install.actions.is_empty());
+    let (repaint, actions) = state.handle_endpoint_result(
+        "boot-1",
+        &install_request_id,
+        Ok(ResponseResult::IntegrationInstallV2 {
+            id: "codebuddy".into(),
+            details: crate::api::schema::IntegrationInstallResult {
+                messages: vec!["stale install reply".into()],
+            },
+        }),
+    );
+    assert!(!repaint);
+    assert!(actions.is_empty());
 }
 
 #[test]

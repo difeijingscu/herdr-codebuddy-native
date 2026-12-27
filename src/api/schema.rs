@@ -145,6 +145,8 @@ operations::define_operations! {
     PluginPaneOpen(PluginPaneOpenParams) => "plugin.pane.open", true, false;
     PluginPaneFocus(PluginPaneFocusParams) => "plugin.pane.focus", true, false;
     PluginPaneClose(PluginPaneCloseParams) => "plugin.pane.close", true, false;
+    IntegrationListV2(EmptyParams) => "integration.list_v2", false, true;
+    IntegrationInstallV2(IntegrationInstallV2Params) => "integration.install_v2", false, true;
 }
 
 #[cfg(test)]

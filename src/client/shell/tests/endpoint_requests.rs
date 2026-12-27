@@ -371,6 +371,146 @@ fn stale_queued_request_is_cancelled_without_blocking_the_current_generation() {
 }
 
 #[test]
+fn reopened_settings_ignores_a_previous_integration_list() {
+    use crate::api::schema::ResponseResult;
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    let open = |state: &mut ClientShellState| {
+        state.open_settings_overlay();
+        let mut outcome = ClientShellInput::default();
+        state.select_settings_section(ClientSettingsSection::Integrations, &mut outcome);
+        request_id(&outcome.actions).to_owned()
+    };
+    let old = open(&mut state);
+    state.cancel_settings_overlay();
+    state.set_endpoint_methods(Some(vec![
+        "integration.list_v2".into(),
+        "integration.install_v2".into(),
+    ]));
+    let current = open(&mut state);
+    let (repaint, actions) = state.handle_endpoint_result(
+        "boot-1",
+        &old,
+        Ok(ResponseResult::IntegrationList {
+            integrations: vec![],
+        }),
+    );
+    assert!(!repaint && actions.is_empty());
+    assert!(
+        matches!(&state.overlay, Some(ClientShellOverlay::Settings(settings))
+        if settings.loading_integrations)
+    );
+
+    state.select_settings_section(
+        ClientSettingsSection::Toast,
+        &mut ClientShellInput::default(),
+    );
+    state.select_settings_choice(3);
+    state.handle_endpoint_result(
+        "boot-1",
+        &current,
+        Ok(ResponseResult::IntegrationListV2 {
+            integrations: vec![],
+        }),
+    );
+    assert!(
+        matches!(&state.overlay, Some(ClientShellOverlay::Settings(settings))
+        if settings.integrations_v2 && !settings.loading_integrations && settings.selected == 3)
+    );
+    assert!(state.pending_requests.is_empty());
+}
+
+#[test]
+fn integration_batch_timeout_refreshes_once_without_retrying_writes() {
+    use crate::api::schema::{
+        IntegrationInfoV2, IntegrationInstallResult, IntegrationStateV2, Method, ResponseResult,
+    };
+    let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
+    state.set_snapshot(Box::new(snapshot()));
+    state.set_pane_surface(surface());
+    state.set_endpoint_methods(Some(vec![
+        "integration.list_v2".into(),
+        "integration.install_v2".into(),
+    ]));
+    state.open_settings_overlay();
+    let mut outcome = ClientShellInput::default();
+    state.select_settings_section(ClientSettingsSection::Integrations, &mut outcome);
+    let item = |id: &str| IntegrationInfoV2 {
+        id: id.into(),
+        label: id.into(),
+        command: id.into(),
+        available: true,
+        state: IntegrationStateV2::NotInstalled,
+        installable: true,
+        reason: None,
+    };
+    state.handle_endpoint_result(
+        "boot-1",
+        request_id(&outcome.actions),
+        Ok(ResponseResult::IntegrationListV2 {
+            integrations: vec![item("codebuddy"), item("pi")],
+        }),
+    );
+    let install = state.handle_input_bytes(b"\r");
+    assert_eq!(state.pending_integration_installs, 2);
+    assert!(state.handle_input_bytes(b"\r").actions.is_empty());
+    let install_id = |id: &str| {
+        install.actions.iter().find_map(|action| match action {
+            ClientShellAction::Endpoint { request, .. }
+                if matches!(&request.method, Method::IntegrationInstallV2(params) if params.id == id) =>
+            {
+                Some(request.id.as_str())
+            }
+            _ => None,
+        }).expect("install request")
+    };
+    let (_, actions) = state.handle_endpoint_result(
+        "boot-1",
+        install_id("codebuddy"),
+        Ok(ResponseResult::IntegrationInstallV2 {
+            id: "codebuddy".into(),
+            details: IntegrationInstallResult {
+                messages: vec!["installed CodeBuddy".into()],
+            },
+        }),
+    );
+    assert!(actions.is_empty());
+    assert_eq!(state.pending_integration_installs, 1);
+    let (_, actions) = state.handle_endpoint_result(
+        "boot-1",
+        install_id("pi"),
+        Err(ClientShellEndpointError {
+            code: Some("endpoint_timeout".into()),
+            message: "install timed out".into(),
+        }),
+    );
+    assert_eq!(state.pending_integration_installs, 0);
+    assert!(
+        matches!(actions.as_slice(), [ClientShellAction::Endpoint { request, .. }]
+        if matches!(request.method, Method::IntegrationListV2(_)))
+    );
+    assert!(state.handle_input_bytes(b"\r").actions.is_empty());
+    state.handle_endpoint_result(
+        "boot-1",
+        request_id(&actions),
+        Ok(ResponseResult::IntegrationListV2 {
+            integrations: vec![item("pi")],
+        }),
+    );
+    assert!(state.pending_requests.is_empty());
+    assert!(
+        matches!(&state.overlay, Some(ClientShellOverlay::Settings(settings))
+        if !settings.installing_integrations && !settings.loading_integrations
+            && settings.integration_messages == ["installed CodeBuddy", "install timed out"])
+    );
+    assert!(state
+        .visible_endpoint_notice
+        .as_ref()
+        .is_some_and(|notice| notice.key.kind == ClientEndpointNoticeKind::Timeout));
+}
+
+#[test]
 fn cancelled_integration_install_does_not_queue_a_refresh() {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
     state.set_snapshot(Box::new(snapshot()));

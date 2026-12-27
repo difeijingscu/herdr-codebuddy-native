@@ -26,13 +26,22 @@ fn toast_index(delivery: crate::config::ToastDelivery) -> usize {
     }
 }
 
-pub(super) fn integration_needs_install(info: &crate::api::schema::IntegrationInfo) -> bool {
-    info.state == crate::api::schema::IntegrationState::Outdated
-        || info.available && info.state == crate::api::schema::IntegrationState::NotInstalled
+pub(super) fn integration_needs_install(info: &crate::api::schema::IntegrationInfoV2) -> bool {
+    use crate::api::schema::IntegrationStateV2;
+    info.installable
+        && info.reason.is_none()
+        && matches!(
+            info.state,
+            IntegrationStateV2::Outdated | IntegrationStateV2::NotInstalled
+        )
 }
 
 impl ClientShellState {
     pub(super) fn open_settings_overlay(&mut self) {
+        // A read from a previous overlay must not populate this one. Keep
+        // outstanding installs so their completion still triggers a refresh.
+        self.pending_requests
+            .retain(|_, pending| !matches!(pending.kind, PendingEndpointKind::IntegrationList));
         self.overlay = Some(ClientShellOverlay::Settings(ClientSettingsOverlay {
             section: ClientSettingsSection::Theme,
             selected: theme_index(&self.config.theme_name),
@@ -40,9 +49,10 @@ impl ClientShellState {
             original_palette: self.config.palette.clone(),
             theme_preview: None,
             integrations: Vec::new(),
+            integrations_v2: false,
             integration_messages: Vec::new(),
             loading_integrations: false,
-            installing_integrations: false,
+            installing_integrations: self.pending_integration_installs > 0,
         }));
     }
 
@@ -234,12 +244,29 @@ impl ClientShellState {
     fn queue_integration_list(&mut self, outcome: &mut ClientShellInput, clear_messages: bool) {
         if let Some(ClientShellOverlay::Settings(settings)) = self.overlay.as_mut() {
             settings.loading_integrations = true;
+            settings.integrations.clear();
             if clear_messages {
                 settings.integration_messages.clear();
             }
         }
+        use crate::api::schema::Method;
+        let v2 = self
+            .endpoints
+            .iter()
+            .find(|ep| ep.endpoint_id == self.active_endpoint_id)
+            .and_then(|ep| ep.methods.as_ref())
+            .is_some_and(|methods| {
+                ["integration.list_v2", "integration.install_v2"]
+                    .iter()
+                    .all(|name| methods.iter().any(|method| method == name))
+            });
+        let method = if v2 {
+            Method::IntegrationListV2(Default::default())
+        } else {
+            Method::IntegrationList(Default::default())
+        };
         if !self.push_endpoint_method_with_kind(
-            crate::api::schema::Method::IntegrationList(crate::api::schema::EmptyParams::default()),
+            method,
             PendingEndpointKind::IntegrationList,
             outcome,
         ) {
@@ -258,7 +285,26 @@ impl ClientShellState {
                 .integrations
                 .iter()
                 .filter(|integration| integration_needs_install(integration))
-                .map(|integration| integration.target)
+                .filter_map(|item| {
+                    use crate::api::schema::{
+                        IntegrationInstallParams, IntegrationInstallV2Params, IntegrationTarget,
+                        Method,
+                    };
+                    if settings.integrations_v2 {
+                        Some(Method::IntegrationInstallV2(IntegrationInstallV2Params {
+                            id: item.id.clone(),
+                        }))
+                    } else {
+                        IntegrationTarget::ALL
+                            .into_iter()
+                            .find(|target| {
+                                crate::integration::integration_target_label(*target) == item.id
+                            })
+                            .map(|target| {
+                                Method::IntegrationInstall(IntegrationInstallParams { target })
+                            })
+                    }
+                })
                 .collect::<Vec<_>>(),
             _ => return,
         };
@@ -272,9 +318,7 @@ impl ClientShellState {
         self.pending_integration_installs = 0;
         for target in targets {
             if self.push_endpoint_method_with_kind(
-                crate::api::schema::Method::IntegrationInstall(
-                    crate::api::schema::IntegrationInstallParams { target },
-                ),
+                target,
                 PendingEndpointKind::IntegrationInstall,
                 outcome,
             ) {
@@ -302,17 +346,29 @@ impl ClientShellState {
                         Ok(crate::api::schema::ResponseResult::IntegrationList {
                             integrations,
                         }) => {
+                            settings.integrations_v2 = false;
+                            settings.integrations =
+                                integrations.into_iter().map(Into::into).collect();
+                        }
+                        Ok(crate::api::schema::ResponseResult::IntegrationListV2 {
+                            mut integrations,
+                        }) => {
+                            settings.integrations_v2 = true;
+                            integrations.sort_by_key(|integration| integration.id != "codebuddy");
                             settings.integrations = integrations;
-                            settings.selected = settings
-                                .selected
-                                .min(settings.integrations.len().saturating_sub(1));
                         }
                         Ok(_) => {
                             self.set_endpoint_error(
                                 "endpoint returned an unexpected integration list result",
                             );
+                            return (true, Vec::new());
                         }
-                        Err(_) => {}
+                        Err(_) => return (true, Vec::new()),
+                    }
+                    if settings.section == ClientSettingsSection::Integrations {
+                        settings.selected = settings
+                            .selected
+                            .min(settings.integrations.len().saturating_sub(1));
                     }
                 }
                 (true, Vec::new())
@@ -326,6 +382,10 @@ impl ClientShellState {
                 if let Some(ClientShellOverlay::Settings(settings)) = self.overlay.as_mut() {
                     match result {
                         Ok(crate::api::schema::ResponseResult::IntegrationInstall {
+                            details,
+                            ..
+                        })
+                        | Ok(crate::api::schema::ResponseResult::IntegrationInstallV2 {
                             details,
                             ..
                         }) => settings.integration_messages.extend(details.messages),

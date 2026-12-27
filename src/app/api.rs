@@ -1236,6 +1236,10 @@ impl App {
                 };
             }
             Method::PaneSendKeys(params) => return self.handle_pane_send_keys(request.id, params),
+            Method::IntegrationListV2(_) => return self.handle_integration_list_v2(request.id),
+            Method::IntegrationInstallV2(params) => {
+                return self.handle_integration_install_v2(request.id, params.id)
+            }
             Method::IntegrationList(_) => {
                 return self.handle_integration_list(request.id);
             }
